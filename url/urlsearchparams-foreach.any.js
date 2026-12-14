@@ -14,7 +14,7 @@ test(function() {
     let a = new URL("http://a.b/c?a=1&b=2&c=3&d=4");
     let b = a.searchParams;
     var c = [];
-    for (i of b) {
+    for (const i of b) {
         a.search = "x=1&y=2&z=3";
         c.push(i);
     }
@@ -26,7 +26,7 @@ test(function() {
 test(function() {
     let a = new URL("http://a.b/c");
     let b = a.searchParams;
-    for (i of b) {
+    for (const i of b) {
         assert_unreached(i);
     }
 }, "empty");
@@ -35,7 +35,7 @@ test(function() {
     const url = new URL("http://localhost/query?param0=0&param1=1&param2=2");
     const searchParams = url.searchParams;
     const seen = [];
-    for (param of searchParams) {
+    for (const param of searchParams) {
         if (param[0] === 'param0') {
             searchParams.delete('param1');
         }
@@ -50,7 +50,7 @@ test(function() {
     const url = new URL("http://localhost/query?param0=0&param1=1&param2=2");
     const searchParams = url.searchParams;
     const seen = [];
-    for (param of searchParams) {
+    for (const param of searchParams) {
         if (param[0] === 'param0') {
             searchParams.delete('param0');
             // 'param1=1' is now in the first slot, so the next iteration will see 'param2=2'.
@@ -66,7 +66,7 @@ test(function() {
     const url = new URL("http://localhost/query?param0=0&param1=1&param2=2");
     const searchParams = url.searchParams;
     const seen = [];
-    for (param of searchParams) {
+    for (const param of searchParams) {
         seen.push(param[0]);
         searchParams.delete(param[0]);
     }
@@ -74,3 +74,21 @@ test(function() {
     assert_array_equals(seen, ["param0", "param2"], "param1 should not have been seen by the loop");
     assert_equals(String(searchParams), "param1=1", "param1 should remain");
 }, "delete every param seen during iteration");
+
+test(function() {
+  const params = new URLSearchParams('a=1&b=2&c=3');
+  assert_array_equals([...params.keys()], ['a', 'b', 'c']);
+  assert_array_equals([...params.values()], ['1', '2', '3']);
+  const entries = [...params.entries()];
+  assert_equals(entries.length, 3);
+  assert_array_equals(entries[0], ['a', '1']);
+  assert_array_equals(entries[1], ['b', '2']);
+  assert_array_equals(entries[2], ['c', '3']);
+}, 'keys(), values() and entries()');
+
+test(function() {
+  const params = new URLSearchParams('a=1');
+  params.forEach(function(value, key, object) {
+    assert_equals(object, params);
+  });
+}, 'ForEach passes the URLSearchParams object');

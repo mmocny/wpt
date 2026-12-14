@@ -1,4 +1,4 @@
-// META: global=window,worker,jsshell
+// META: global=window,worker
 // META: script=../resources/test-utils.js
 // META: script=../resources/rs-utils.js
 'use strict';
@@ -164,6 +164,39 @@ promise_test(() => {
 
 }, 'ReadableStream start should be able to return a promise and reject it');
 
+promise_test(async () => {
+
+  const log = [];
+  const thenable = {
+    then(resolve) {
+      log.push('original then');
+      resolve();
+    }
+  };
+
+  let pullCalled;
+  const pulled = new Promise(resolve => {
+    pullCalled = resolve;
+  });
+  new ReadableStream({
+    start() {
+      return thenable;
+    },
+    pull() {
+      pullCalled();
+      return new Promise(() => {});
+    }
+  });
+  thenable.then = resolve => {
+    log.push('replacement then');
+    resolve();
+  };
+
+  await pulled;
+  assert_array_equals(log, ['original then'], 'then should be read when the start promise is resolved');
+
+}, 'ReadableStream start returning a thenable should use the then method present when start returns');
+
 promise_test(() => {
 
   const objects = [
@@ -210,14 +243,14 @@ promise_test(() => {
       assert_unreached('closed should be rejected');
     }, e => {
       closed = true;
-      assert_true(read);
+      assert_false(read);
       assert_equals(e, error, 'closed should be rejected with the thrown error');
     }),
     reader.read().then(() => {
       assert_unreached('read() should be rejected');
     }, e => {
       read = true;
-      assert_false(closed);
+      assert_true(closed);
       assert_equals(e, error, 'read() should be rejected with the thrown error');
     })
   ]);

@@ -2,15 +2,34 @@
 
 let nextBackgroundFetchId = 0;
 
+function loadScript(path) {
+  let script = document.createElement('script');
+  let promise = new Promise(resolve => script.onload = resolve);
+  script.src = path;
+  script.async = false;
+  document.head.appendChild(script);
+  return promise;
+}
+
 // Waits for a single message received from a registered Service Worker.
-async function getMessageFromServiceWorker() {
+// Call this before triggering the action that causes the Service Worker to
+// post a message so the listener is registered before the message arrives.
+function getMessageFromServiceWorker(test, serviceWorker) {
   return new Promise(resolve => {
     function listener(event) {
+      if (serviceWorker && event.source !== serviceWorker) {
+        return;
+      }
       navigator.serviceWorker.removeEventListener('message', listener);
       resolve(event.data);
     }
 
     navigator.serviceWorker.addEventListener('message', listener);
+    if (test) {
+      test.add_cleanup(() => {
+        navigator.serviceWorker.removeEventListener('message', listener);
+      });
+    }
   });
 }
 
@@ -39,11 +58,20 @@ async function registerAndActivateServiceWorker(test, name) {
 // directory to register.
 function backgroundFetchTest(func, description, workerName = 'sw.js') {
   promise_test(async t => {
+    if (typeof test_driver === 'undefined') {
+      await loadScript('/resources/testdriver.js');
+      await loadScript('/resources/testdriver-vendor.js');
+    }
+
+    await test_driver.set_permission({name: 'background-fetch'}, 'granted');
+
     const serviceWorkerRegistration =
         await registerAndActivateServiceWorker(t, workerName);
+    const readyPromise =
+        getMessageFromServiceWorker(t, serviceWorkerRegistration.active);
     serviceWorkerRegistration.active.postMessage(null);
 
-    assert_equals(await getMessageFromServiceWorker(), 'ready');
+    assert_equals(await readyPromise, 'ready');
 
     return func(t, serviceWorkerRegistration.backgroundFetch);
   }, description);

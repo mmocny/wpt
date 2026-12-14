@@ -1,4 +1,6 @@
-// META: script=constants.js?pipe=sub
+// META: script=constants.sub.js
+// META: variant=?default
+// META: variant=?wpt_flags=websocket-h3
 
 async_test(t => {
   const ws = new WebSocket(SCHEME_DOMAIN_PORT + "/referrer");

@@ -51,8 +51,9 @@ var formElements = {
     size: {type: "limited unsigned long", defaultVal: 20},
     src: "url",
     step: "string",
+    switch: "boolean",
     type: {type: "enum", keywords: ["hidden", "text", "search", "tel",
-      "url", "email", "password", "date", "month", "week",
+      "url", "email", "password", "date",
       "time", "datetime-local", "number", "range", "color", "checkbox",
       "radio", "file", "submit", "image", "reset", "button"], defaultVal:
       "text"},

@@ -16,6 +16,19 @@ let internal = {
   messagePort: null,
 };
 
+let mojom = {};
+
+async function loadMojomDefinitions() {
+  const deviceMojom =
+      await import('/gen/services/device/public/mojom/usb_device.mojom.m.js');
+  const serviceMojom = await import(
+      '/gen/third_party/blink/public/mojom/usb/web_usb_service.mojom.m.js');
+  return {
+    ...deviceMojom,
+    ...serviceMojom,
+  };
+}
+
 function getMessagePort(target) {
   return new Promise(resolve => {
     target.addEventListener('message', messageEvent => {
@@ -93,29 +106,29 @@ function fakeDeviceInitToDeviceInfo(guid, init) {
           var endpointInfo = {
             endpointNumber: endpoint.endpointNumber,
             packetSize: endpoint.packetSize,
-            synchronizationType: device.mojom.UsbSynchronizationType.NONE,
-            usageType: device.mojom.UsbUsageType.DATA,
+            synchronizationType: mojom.UsbSynchronizationType.NONE,
+            usageType: mojom.UsbUsageType.DATA,
             pollingInterval: 0,
             extraData: new Uint8Array()
           };
           switch (endpoint.direction) {
-          case "in":
-            endpointInfo.direction = device.mojom.UsbTransferDirection.INBOUND;
-            break;
-          case "out":
-            endpointInfo.direction = device.mojom.UsbTransferDirection.OUTBOUND;
-            break;
+            case "in":
+              endpointInfo.direction = mojom.UsbTransferDirection.INBOUND;
+              break;
+            case "out":
+              endpointInfo.direction = mojom.UsbTransferDirection.OUTBOUND;
+              break;
           }
           switch (endpoint.type) {
-          case "bulk":
-            endpointInfo.type = device.mojom.UsbTransferType.BULK;
-            break;
-          case "interrupt":
-            endpointInfo.type = device.mojom.UsbTransferType.INTERRUPT;
-            break;
-          case "isochronous":
-            endpointInfo.type = device.mojom.UsbTransferType.ISOCHRONOUS;
-            break;
+            case "bulk":
+              endpointInfo.type = mojom.UsbTransferType.BULK;
+              break;
+            case "interrupt":
+              endpointInfo.type = mojom.UsbTransferType.INTERRUPT;
+              break;
+            case "isochronous":
+              endpointInfo.type = mojom.UsbTransferType.ISOCHRONOUS;
+              break;
           }
           alternateInfo.endpoints.push(endpointInfo);
         });
@@ -154,11 +167,28 @@ function convertMojoDeviceFilter(input) {
 }
 
 class FakeDevice {
-  constructor(deviceInit) {
+  constructor(deviceInit, fakeDevice) {
     this.info_ = deviceInit;
+    this.fakeDevice_ = fakeDevice;
     this.opened_ = false;
     this.currentConfiguration_ = null;
     this.claimedInterfaces_ = new Map();
+  }
+
+  takeNextTransferStatus_() {
+    if (this.fakeDevice_.transferStatuses_.length === 0)
+      return null;
+    return this.fakeDevice_.transferStatuses_.shift();
+  }
+
+  takeOperationFailure_(operation) {
+    return this.fakeDevice_.operationsToFail_.delete(operation);
+  }
+
+  stallOperation_(operation) {
+    if (!this.fakeDevice_.operationsToStall_.delete(operation))
+      return null;
+    return new Promise(() => {});
   }
 
   getConfiguration() {
@@ -172,8 +202,15 @@ class FakeDevice {
 
   open() {
     assert_false(this.opened_);
+    const stalledPromise = this.stallOperation_('open');
+    if (stalledPromise)
+      return stalledPromise;
+    if (this.takeOperationFailure_('open')) {
+      return Promise.resolve(
+          {result: {error: mojom.UsbOpenDeviceError.ACCESS_DENIED}});
+    }
     this.opened_ = true;
-    return Promise.resolve({ error: device.mojom.UsbOpenDeviceError.OK });
+    return Promise.resolve({result: {success: mojom.UsbOpenDeviceSuccess.OK}});
   }
 
   close() {
@@ -190,20 +227,40 @@ class FakeDevice {
     // Blink should never request an invalid configuration.
     assert_not_equals(selectedConfiguration, undefined);
     this.currentConfiguration_ = selectedConfiguration;
-    return Promise.resolve({ success: true });
+    return Promise.resolve({ success: !this.takeOperationFailure_(
+        'selectConfiguration') });
   }
 
-  claimInterface(interfaceNumber) {
+  async claimInterface(interfaceNumber) {
     assert_true(this.opened_);
     assert_false(this.currentConfiguration_ == null, 'device configured');
     assert_false(this.claimedInterfaces_.has(interfaceNumber),
                  'interface already claimed');
 
-    // Blink should never request an invalid interface.
-    assert_true(this.currentConfiguration_.interfaces.some(
-            iface => iface.interfaceNumber == interfaceNumber));
+    const protectedInterfaces = new Set([
+      mojom.USB_AUDIO_CLASS,
+      mojom.USB_HID_CLASS,
+      mojom.USB_MASS_STORAGE_CLASS,
+      mojom.USB_SMART_CARD_CLASS,
+      mojom.USB_VIDEO_CLASS,
+      mojom.USB_AUDIO_VIDEO_CLASS,
+      mojom.USB_WIRELESS_CLASS,
+    ]);
+
+    let iface = this.currentConfiguration_.interfaces.find(
+        iface => iface.interfaceNumber == interfaceNumber);
+    // Blink should never request an invalid interface or alternate.
+    assert_false(iface == undefined);
+    if (iface.alternates.some(
+            alt => protectedInterfaces.has(alt.interfaceClass))) {
+      return {result: mojom.UsbClaimInterfaceResult.kProtectedClass};
+    }
+
+    if (this.takeOperationFailure_('claimInterface'))
+      return {result: mojom.UsbClaimInterfaceResult.kFailure};
+
     this.claimedInterfaces_.set(interfaceNumber, 0);
-    return Promise.resolve({ success: true });
+    return {result: mojom.UsbClaimInterfaceResult.kSuccess};
   }
 
   releaseInterface(interfaceNumber) {
@@ -211,7 +268,8 @@ class FakeDevice {
     assert_false(this.currentConfiguration_ == null, 'device configured');
     assert_true(this.claimedInterfaces_.has(interfaceNumber));
     this.claimedInterfaces_.delete(interfaceNumber);
-    return Promise.resolve({ success: true });
+    return Promise.resolve(
+        { success: !this.takeOperationFailure_('releaseInterface') });
   }
 
   setInterfaceAlternateSetting(interfaceNumber, alternateSetting) {
@@ -226,52 +284,58 @@ class FakeDevice {
     assert_true(iface.alternates.some(
         x => x.alternateSetting == alternateSetting));
     this.claimedInterfaces_.set(interfaceNumber, alternateSetting);
-    return Promise.resolve({ success: true });
+    return Promise.resolve({ success: !this.takeOperationFailure_(
+        'selectAlternateInterface') });
   }
 
   reset() {
     assert_true(this.opened_);
-    return Promise.resolve({ success: true });
+    return Promise.resolve({ success: !this.takeOperationFailure_('reset') });
   }
 
   clearHalt(endpoint) {
     assert_true(this.opened_);
     assert_false(this.currentConfiguration_ == null, 'device configured');
     // TODO(reillyg): Assert that endpoint is valid.
-    return Promise.resolve({ success: true });
+    return Promise.resolve(
+        { success: !this.takeOperationFailure_('clearHalt') });
   }
 
   async controlTransferIn(params, length, timeout) {
     assert_true(this.opened_);
 
-    if ((params.recipient == device.mojom.UsbControlTransferRecipient.INTERFACE ||
-         params.recipient == device.mojom.UsbControlTransferRecipient.ENDPOINT) &&
+    if ((params.recipient == mojom.UsbControlTransferRecipient.INTERFACE ||
+         params.recipient == mojom.UsbControlTransferRecipient.ENDPOINT) &&
         this.currentConfiguration_ == null) {
       return {
-        status: device.mojom.UsbTransferStatus.PERMISSION_DENIED,
+        status: mojom.UsbTransferStatus.PERMISSION_DENIED,
       };
     }
 
     return {
-      status: device.mojom.UsbTransferStatus.OK,
-      data: [length >> 8, length & 0xff, params.request, params.value >> 8,
-             params.value & 0xff, params.index >> 8, params.index & 0xff]
+      status: this.takeNextTransferStatus_() || mojom.UsbTransferStatus.OK,
+      data: {
+        buffer: [
+          length >> 8, length & 0xff, params.request, params.value >> 8,
+          params.value & 0xff, params.index >> 8, params.index & 0xff
+        ]
+      }
     };
   }
 
   async controlTransferOut(params, data, timeout) {
     assert_true(this.opened_);
 
-    if ((params.recipient == device.mojom.UsbControlTransferRecipient.INTERFACE ||
-         params.recipient == device.mojom.UsbControlTransferRecipient.ENDPOINT) &&
+    if ((params.recipient == mojom.UsbControlTransferRecipient.INTERFACE ||
+         params.recipient == mojom.UsbControlTransferRecipient.ENDPOINT) &&
         this.currentConfiguration_ == null) {
       return {
-        status: device.mojom.UsbTransferStatus.PERMISSION_DENIED,
+        status: mojom.UsbTransferStatus.PERMISSION_DENIED,
       };
     }
 
     return {
-      status: device.mojom.UsbTransferStatus.OK,
+      status: this.takeNextTransferStatus_() || mojom.UsbTransferStatus.OK,
       bytesWritten: data.byteLength
     };
   }
@@ -284,8 +348,8 @@ class FakeDevice {
     for (let i = 0; i < length; ++i)
       data[i] = i & 0xff;
     return Promise.resolve({
-      status: device.mojom.UsbTransferStatus.OK,
-      data: data
+      status: this.takeNextTransferStatus_() || mojom.UsbTransferStatus.OK,
+      data: {buffer: data}
     });
   }
 
@@ -294,7 +358,7 @@ class FakeDevice {
     assert_false(this.currentConfiguration_ == null, 'device configured');
     // TODO(reillyg): Assert that endpoint is valid.
     return Promise.resolve({
-      status: device.mojom.UsbTransferStatus.OK,
+      status: this.takeNextTransferStatus_() || mojom.UsbTransferStatus.OK,
       bytesWritten: data.byteLength
     });
   }
@@ -312,10 +376,10 @@ class FakeDevice {
       packets[i] = {
         length: packetLengths[i],
         transferredLength: packetLengths[i],
-        status: device.mojom.UsbTransferStatus.OK
+        status: this.takeNextTransferStatus_() || mojom.UsbTransferStatus.OK
       };
     }
-    return Promise.resolve({ data: data, packets: packets });
+    return Promise.resolve({data: {buffer: data}, packets: packets});
   }
 
   isochronousTransferOut(endpointNumber, data, packetLengths, timeout) {
@@ -327,7 +391,7 @@ class FakeDevice {
       packets[i] = {
         length: packetLengths[i],
         transferredLength: packetLengths[i],
-        status: device.mojom.UsbTransferStatus.OK
+        status: this.takeNextTransferStatus_() || mojom.UsbTransferStatus.OK
       };
     }
     return Promise.resolve({ packets: packets });
@@ -336,7 +400,7 @@ class FakeDevice {
 
 class FakeWebUsbService {
   constructor() {
-    this.bindingSet_ = new mojo.BindingSet(blink.mojom.WebUsbService);
+    this.receiver_ = new mojom.WebUsbServiceReceiver(this);
     this.devices_ = new Map();
     this.devicesByGuid_ = new Map();
     this.client_ = null;
@@ -344,7 +408,7 @@ class FakeWebUsbService {
   }
 
   addBinding(handle) {
-    this.bindingSet_.addBinding(this, handle);
+    this.receiver_.$.bindHandle(handle);
   }
 
   addDevice(fakeDevice, info) {
@@ -352,7 +416,7 @@ class FakeWebUsbService {
       fakeDevice: fakeDevice,
       guid: (this.nextGuid_++).toString(),
       info: info,
-      bindingArray: []
+      receivers: [],
     };
     this.devices_.set(fakeDevice, device);
     this.devicesByGuid_.set(device.guid, device);
@@ -360,13 +424,17 @@ class FakeWebUsbService {
       this.client_.onDeviceAdded(fakeDeviceInitToDeviceInfo(device.guid, info));
   }
 
+  async forgetDevice(guid) {
+    // Permissions are currently untestable through WPT.
+  }
+
   removeDevice(fakeDevice) {
     let device = this.devices_.get(fakeDevice);
     if (!device)
       throw new Error('Cannot remove unknown device.');
 
-    for (var binding of device.bindingArray)
-      binding.close();
+    for (const receiver of device.receivers)
+      receiver.$.close();
     this.devices_.delete(device.fakeDevice);
     this.devicesByGuid_.delete(device.guid);
     if (this.client_) {
@@ -377,8 +445,8 @@ class FakeWebUsbService {
 
   removeAllDevices() {
     this.devices_.forEach(device => {
-      for (var binding of device.bindingArray)
-        binding.close();
+      for (const receiver of device.receivers)
+        receiver.$.close();
       this.client_.onDeviceRemoved(
           fakeDeviceInitToDeviceInfo(device.guid, device.info));
     });
@@ -397,39 +465,39 @@ class FakeWebUsbService {
   getDevice(guid, request) {
     let retrievedDevice = this.devicesByGuid_.get(guid);
     if (retrievedDevice) {
-      let binding = new mojo.Binding(
-          device.mojom.UsbDevice,
-          new FakeDevice(retrievedDevice.info),
-          request);
-      binding.setConnectionErrorHandler(() => {
+      const receiver = new mojom.UsbDeviceReceiver(
+          new FakeDevice(retrievedDevice.info, retrievedDevice.fakeDevice));
+      receiver.$.bindHandle(request.handle);
+      receiver.onConnectionError.addListener(() => {
         if (retrievedDevice.fakeDevice.onclose)
           retrievedDevice.fakeDevice.onclose();
       });
-      retrievedDevice.bindingArray.push(binding);
+      retrievedDevice.receivers.push(receiver);
     } else {
-      request.close();
+      request.handle.close();
     }
   }
 
-  getPermission(deviceFilters) {
+  getPermission(options) {
     return new Promise(resolve => {
       if (navigator.usb.test.onrequestdevice) {
         navigator.usb.test.onrequestdevice(
-            new USBDeviceRequestEvent(deviceFilters, resolve));
+            new USBDeviceRequestEvent(options, resolve));
       } else {
         resolve({ result: null });
       }
     });
   }
 
-  setClient(clientInfo) {
-    this.client_ = new device.mojom.UsbDeviceManagerClientAssociatedPtr(clientInfo);
+  setClient(client) {
+    this.client_ = client;
   }
 }
 
 class USBDeviceRequestEvent {
-  constructor(deviceFilters, resolve) {
-    this.filters = convertMojoDeviceFilters(deviceFilters);
+  constructor(options, resolve) {
+    this.filters = convertMojoDeviceFilters(options.filters);
+    this.exclusionFilters = convertMojoDeviceFilters(options.exclusionFilters);
     this.resolveFunc_ = resolve;
   }
 
@@ -453,6 +521,31 @@ class USBDeviceRequestEvent {
 class FakeUSBDevice {
   constructor() {
     this.onclose = null;
+    this.operationsToFail_ = new Set();
+    this.operationsToStall_ = new Set();
+    this.transferStatuses_ = [];
+  }
+
+  failNextOperation(operation) {
+    this.operationsToFail_.add(operation);
+  }
+
+  stallNextOperation(operation) {
+    this.operationsToStall_.add(operation);
+  }
+
+  setNextTransferStatus(status) {
+    const statusMap = {
+      'transfer-error': mojom.UsbTransferStatus.TRANSFER_ERROR,
+      'permission-denied': mojom.UsbTransferStatus.PERMISSION_DENIED,
+      'timeout': mojom.UsbTransferStatus.TIMEOUT,
+      'cancelled': mojom.UsbTransferStatus.CANCELLED,
+      'disconnect': mojom.UsbTransferStatus.DISCONNECT,
+      'stall': mojom.UsbTransferStatus.STALLED,
+      'babble': mojom.UsbTransferStatus.BABBLE,
+    };
+    assert_true(status in statusMap, 'unknown transfer status');
+    this.transferStatuses_.push(statusMap[status]);
   }
 
   disconnect() {
@@ -474,9 +567,10 @@ class USBTest {
       getMessagePort(window);
     }
 
+    mojom = await loadMojomDefinitions();
     internal.webUsbService = new FakeWebUsbService();
     internal.webUsbServiceInterceptor =
-        new MojoInterfaceInterceptor(blink.mojom.WebUsbService.name);
+        new MojoInterfaceInterceptor(mojom.WebUsbService.$interfaceName);
     internal.webUsbServiceInterceptor.oninterfacerequest =
         e => internal.webUsbService.addBinding(e.handle);
     internal.webUsbServiceInterceptor.start();
@@ -498,7 +592,7 @@ class USBTest {
       return new Promise(resolve => {
         internal.messagePort.onmessage = channelEvent => {
           switch (channelEvent.data.type) {
-            case blink.mojom.WebUsbService.name:
+            case mojom.WebUsbService.$interfaceName:
               internal.webUsbService.addBinding(channelEvent.data.handle);
               break;
             case 'Complete':
@@ -507,10 +601,11 @@ class USBTest {
           }
         };
         internal.messagePort.postMessage({
-          type: 'Attach' ,
+          type: 'Attach',
           interfaces: [
-            blink.mojom.WebUsbService.name,
-          ]});
+            mojom.WebUsbService.$interfaceName,
+          ]
+        });
       });
     });
   }

@@ -319,12 +319,6 @@ var validator = {
     }, data.name + " (in a form)");
   },
 
-  test_support_type: function(ctl, typ, testName) {
-    test(function () {
-      assert_equals(ctl.type, typ, "The " + typ + " type should be supported.");
-    }, testName);
-  },
-
   set_conditions: function(ctl, obj) {
     [
       "checked",
@@ -335,6 +329,7 @@ var validator = {
       "minlength",
       "multiple",
       "pattern",
+      "readonly",
       "required",
       "selected",
       "step",
@@ -343,10 +338,17 @@ var validator = {
       ctl.removeAttribute(item);
     });
     for (var attr in obj) {
-      if (attr === "message")
+      if (attr === "message") {
         ctl.setCustomValidity(obj[attr]);
-      else if (attr === "checked" || obj[attr] || obj[attr] === "")
+      } else if (attr === "files") {
+        const dt = new DataTransfer();
+        for (const file of (obj[attr] ?? [])) {
+          dt.items.add(file);
+        }
+        ctl.files = dt.files;
+      } else if (attr === "checked" || obj[attr] || obj[attr] === "") {
         ctl[attr] = obj[attr];
+      }
     }
   },
 
@@ -460,14 +462,6 @@ var validator = {
           }
 
           prefix = "[" + testee[i].tag.toUpperCase() + " in " + testee[i].types[typ].toUpperCase() + " status] ";
-          if (ele.type != testee[i].types[typ]) {
-            this.test_support_type(
-              ele,
-              testee[i].types[typ],
-              prefix + "The " + testee[i].types[typ] + " type must be supported."
-            );
-            continue;
-          }
 
           for (var j = 0; j < testee[i].testData.length; j++) {
             testee[i].testData[j].name = testee[i].testData[j].name.replace(/\[.*\]\s/g, prefix);

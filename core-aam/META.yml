@@ -1,5 +1,6 @@
-spec: https://w3c.github.io/core-aam/
+spec: https://w3c.github.io/aria/core-aam/
 suggested_reviewers:
-  - halindrome
-  - joanmarie
-  - michael-n-cooper
+  - jnurthen
+  - spectranaut
+  - jcsteh
+  - zcorpan

@@ -8,13 +8,11 @@
 
 idl_test(
   ['mediacapture-streams'],
-  ['dom', 'html'],
+  ['webidl', 'dom', 'html', 'permissions'],
   async idl_array => {
     const inputDevices = [];
     const outputDevices = [];
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({audio:true, video:true});
-      stream.getTracks().forEach(track => track.stop());
       const list = await navigator.mediaDevices.enumerateDevices();
       for (const device of list) {
         if (device.kind in self) {
@@ -46,6 +44,7 @@ idl_test(
       MediaDeviceInfo: outputDevices,
       MediaStreamTrack: ['track'],
       MediaStreamTrackEvent: ['trackEvent'],
+      OverconstrainedError: ['new OverconstrainedError("constraint")'],
     });
   }
 );

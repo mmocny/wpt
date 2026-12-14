@@ -1,13 +1,14 @@
 // META: timeout=long
 // META: script=/resources/WebIDLParser.js
 // META: script=/resources/idlharness.js
+// META: script=/resources/test-only-api.js
 // META: script=/webusb/resources/fake-devices.js
 // META: script=/webusb/resources/usb-helpers.js
 
 'use strict';
 
 idl_test(
-  ['webusb'],
+  ['usb'],
   ['permissions', 'html', 'dom'],
   async idl_array => {
     if (self.GLOBAL.isWindow()) {

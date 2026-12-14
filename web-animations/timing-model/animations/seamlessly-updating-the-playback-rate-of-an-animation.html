@@ -43,6 +43,28 @@ promise_test(async t => {
   const animation = createDiv(t).animate(null, 100 * MS_PER_SEC);
   await animation.ready;
 
+  animation.currentTime = 50 * MS_PER_SEC;
+
+  animation.updatePlaybackRate(0);
+  await animation.ready;
+  assert_equals(animation.playbackRate, 0);
+  // The current time should be held at (or just past) 50s rather than being
+  // re-calculated as (timeline time - start time) * 0, which would be 0s.
+  const heldTime = animation.currentTime;
+  assert_greater_than_equal(heldTime, 50 * MS_PER_SEC,
+    'Setting the playback rate to zero should not change the current time ' +
+    'of a playing animation');
+
+  await waitForAnimationFrames(2);
+  assert_time_equals_literal(animation.currentTime, heldTime,
+    'The current time should not advance once the playback rate is zero');
+}, 'Updating the playback rate to zero on a running animation maintains'
+   + ' the current time');
+
+promise_test(async t => {
+  const animation = createDiv(t).animate(null, 100 * MS_PER_SEC);
+  await animation.ready;
+
   assert_false(animation.pending);
   animation.updatePlaybackRate(2);
   assert_true(animation.pending);
@@ -137,6 +159,46 @@ promise_test(async t => {
   assert_false(animation.pending);
 }, 'Updating the playback rate to zero on a finished animation maintains'
    + ' the current time');
+
+promise_test(async t => {
+  const animation = createDiv(t).animate(null, 100 * MS_PER_SEC);
+  animation.finish();
+  assert_false(animation.pending);
+
+  animation.updatePlaybackRate(0);
+  assert_equals(animation.playbackRate, 0);
+  assert_times_equal(animation.startTime, animation.timeline.currentTime);
+}, 'Updating the playback rate to zero on a finished animation sets the'
+   + ' start time to the timeline time');
+
+promise_test(async t => {
+  const animation = createDiv(t).animate(null, 100 * MS_PER_SEC);
+  await animation.ready;
+
+  // Get the animation in a state where it has an unresolved current time,
+  // a resolved start time (so it is not 'idle') and but no pending play task.
+  animation.timeline = null;
+  animation.startTime = 0;
+  assert_equals(animation.currentTime, null);
+  assert_equals(animation.playState, 'running');
+
+  // Make the effect end infinite.
+  animation.effect.updateTiming({ endDelay: 1e38 });
+
+  // Now we want to check that when we go to set a negative playback rate we
+  // don't end up throwing an InvalidStateError (which would happen if we ended
+  // up applying the auto-rewind behavior).
+  animation.updatePlaybackRate(-1);
+
+  // Furthermore, we should apply the playback rate immediately since the
+  // current time is unresolved.
+  assert_equals(animation.playbackRate, -1,
+    'We apply the pending playback rate immediately if the current time is ' +
+    'unresolved');
+  assert_false(animation.pending);
+}, 'Updating the negative playback rate with the unresolved current time and'
+   + ' a positive infinite associated effect end should not throw an'
+   + ' exception');
 
 </script>
 </body>
